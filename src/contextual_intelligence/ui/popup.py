@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +36,7 @@ QLabel#TitleLabel {
     font-size: 13pt;
     font-weight: bold;
 }
-QLabel#DefLabel {
+QLabel#DefLabel, QLabel#DefinitionLabel {
     color: #f4f4f5;
     font-size: 11pt;
 }
@@ -67,9 +68,9 @@ QPushButton#CloseBtn:hover {
 
 
 class LookupPopupWindow(QWidget):
-    """Compact dictionary card overlay matching the recovered recording shape:
-    title `{term} (part of speech)`, concise definition, context domain line,
-    and synonyms."""
+    """Compact dictionary card overlay: title `{term} (part of speech)`,
+    contextual explanation, context domain line, synonyms, and optional
+    general Definition (AI) shown on completion."""
 
     def __init__(self, parent: Any | None = None) -> None:
         super().__init__(parent)
@@ -90,6 +91,7 @@ class LookupPopupWindow(QWidget):
         self._buffer: str = ""
         self._drag_pos = None
         self._selected_chars_len: int = 0
+        self._selected_text: str = ""
 
         self._setup_ui()
 
@@ -120,30 +122,57 @@ class LookupPopupWindow(QWidget):
         top_bar.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignTop)
         card_layout.addLayout(top_bar)
 
-        # Content labels (each line of the 4-line dictionary shape)
+        # Content labels (four live contextual lines plus completion-only definition)
         self.title_label = QLabel("", self.card_frame)
         self.title_label.setObjectName("TitleLabel")
         self.title_label.setWordWrap(True)
         self.title_label.hide()
-        card_layout.addWidget(self.title_label)
 
         self.def_label = QLabel("", self.card_frame)
         self.def_label.setObjectName("DefLabel")
         self.def_label.setWordWrap(True)
         self.def_label.hide()
-        card_layout.addWidget(self.def_label)
 
         self.ctx_label = QLabel("", self.card_frame)
         self.ctx_label.setObjectName("CtxLabel")
         self.ctx_label.setWordWrap(True)
         self.ctx_label.hide()
-        card_layout.addWidget(self.ctx_label)
 
         self.syn_label = QLabel("", self.card_frame)
         self.syn_label.setObjectName("SynLabel")
         self.syn_label.setWordWrap(True)
         self.syn_label.hide()
-        card_layout.addWidget(self.syn_label)
+
+        self.definition_label = QLabel("", self.card_frame)
+        self.definition_label.setObjectName("DefinitionLabel")
+        self.definition_label.setWordWrap(True)
+        self.definition_label.hide()
+
+        self._answer_labels = (
+            self.title_label,
+            self.def_label,
+            self.ctx_label,
+            self.syn_label,
+            self.definition_label,
+        )
+        for label in (self.status_label, *self._answer_labels):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+
+        self._scroll = QScrollArea(self.card_frame)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self._scroll.viewport().setAutoFillBackground(False)
+        self._body = QWidget()
+        body_layout = QVBoxLayout(self._body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(8)
+        for label in self._answer_labels:
+            body_layout.addWidget(label)
+        self._scroll.setWidget(self._body)
+        self._body.setAutoFillBackground(False)
+        self._scroll.hide()
+        card_layout.addWidget(self._scroll)
 
     def _resize_to_content(self) -> None:
         """Resize to fit content, honouring word-wrap.
@@ -154,19 +183,34 @@ class LookupPopupWindow(QWidget):
         Ask each visible label directly (heightForWidth is computed fresh) and
         grow the window by the shortfall now.
         """
+        rows = [label for label in self._answer_labels if not label.isHidden()]
+        self._scroll.setVisible(bool(rows))
+        if rows:
+            body_layout = self._body.layout()
+            body_layout.invalidate()
+            card = self.card_frame.layout()
+            margins = card.contentsMargins()
+            border = 2 * self.card_frame.frameWidth()
+            reserve = self._scroll.verticalScrollBar().sizeHint().width()
+            usable = self.width() - margins.left() - margins.right() - border - reserve
+            width = max(usable, body_layout.minimumSize().width())
+            height = max(body_layout.totalHeightForWidth(width), body_layout.minimumSize().height())
+            self._body.resize(width, height)
+            chrome = (
+                margins.top() + margins.bottom() + border + card.spacing()
+                + self.close_btn.sizeHint().height()
+            )
+            if width > usable + reserve:
+                chrome += self._scroll.horizontalScrollBar().sizeHint().height()
+            self.resize(self.width(), min(self.maximumHeight(), chrome + height))
+            return
         self.adjustSize()
         layout = self.layout()
         if layout is None or not self.isVisible():
             return
         layout.activate()
         shortfall = 0
-        for lbl in (
-            self.status_label,
-            self.title_label,
-            self.def_label,
-            self.ctx_label,
-            self.syn_label,
-        ):
+        for lbl in (self.status_label, *self._answer_labels):
             if not lbl.isHidden() and lbl.wordWrap() and lbl.width() > 0:
                 shortfall += max(0, lbl.heightForWidth(lbl.width()) - lbl.height())
         if shortfall > 0:
@@ -183,6 +227,7 @@ class LookupPopupWindow(QWidget):
             if self._worker.was_cancelled:
                 # Retiring worker (e.g. popup closed mid-stream): make the
                 # rejection visible rather than silently doing nothing.
+                self._clear_answer()
                 self.status_label.setText("⏳ Finishing previous request…")
                 self.status_label.show()
                 if not self.isVisible():
@@ -210,6 +255,9 @@ class LookupPopupWindow(QWidget):
         self._worker.finished_lookup.connect(self._on_finished)
         self._worker.error_occurred.connect(self._on_error)
 
+        self._clear_answer()
+        self.status_label.setText("⏳ Analyzing context...")
+        self.status_label.show()
         position_near_cursor(self)
         self.show()
         self._worker.start()
@@ -242,27 +290,59 @@ class LookupPopupWindow(QWidget):
         sender = self.sender()
         return sender is not None and sender is not self._worker
 
-    def _on_started(self) -> None:
-        if self._stale_signal():
-            return
+    def _ignore_answer(self) -> bool:
+        return self._stale_signal() or (self._worker is not None and self._worker.was_cancelled)
+
+    def _lines(self) -> list[str]:
+        return [s.strip() for s in self._buffer.splitlines() if s.strip()]
+
+    def _clear_answer(self) -> None:
         self._buffer = ""
-        self.title_label.hide()
-        self.def_label.hide()
-        self.ctx_label.hide()
-        self.syn_label.hide()
+        self._selected_chars_len = 0
+        self._selected_text = ""
+        self._scroll.hide()
+        self._scroll.verticalScrollBar().setValue(0)
+        self._scroll.horizontalScrollBar().setValue(0)
+        for label in self._answer_labels:
+            label.clear()
+            label.hide()
+
+    def _show_definition(self) -> None:
+        lines = self._lines()
+        result = "General definition unavailable."
+        if (len(lines) == 5 and lines[2].casefold().startswith("context:")
+                and lines[3].casefold().startswith("synonyms:")):
+            key, sep, body = lines[4].partition(":")
+            body = body.strip()
+            value = body.casefold().rstrip(".")
+            if (sep and key.strip().casefold() == "definition"
+                    and 1 <= len(body) <= 160 and body.endswith(".")
+                    and not body.endswith("..") and body.isprintable()
+                    and any(c.isalpha() for c in body)
+                    and value not in {"none", "n/a", "unknown", "[unknown]", "unavailable"}
+                    and value != lines[1].casefold().rstrip(".")):
+                result = f"Definition (AI): {body}"
+        self.definition_label.setText(result)
+        self.definition_label.show()
+
+    def _on_started(self) -> None:
+        if self._ignore_answer():
+            return
+        self._clear_answer()
         self.status_label.setText("⏳ Analyzing context...")
         self.status_label.show()
         self._resize_to_content()
         clamp_to_screen(self)
 
     def _on_capture_succeeded(self, payload: ContextPayload) -> None:
-        if self._stale_signal():
+        if self._ignore_answer():
             return
         from contextual_intelligence.models import CaptureTier
         app = payload.app_name or "unknown app"
         if payload.tier == CaptureTier.CLIPBOARD:
             app = f"{app} (captured via clipboard fallback)"
         self._selected_chars_len = len(payload.selected_text)
+        self._selected_text = " ".join(payload.selected_text.split())
         display_text = payload.selected_text
         if len(display_text) > 40:
             display_text = (
@@ -273,10 +353,10 @@ class LookupPopupWindow(QWidget):
         clamp_to_screen(self)
 
     def _on_token(self, chunk: str) -> None:
-        if self._stale_signal():
+        if self._ignore_answer():
             return
         self._buffer += chunk
-        lines = [line.strip() for line in self._buffer.split("\n") if line.strip()]
+        lines = self._lines()
 
         # Hide loading status only once visible content has arrived; a
         # whitespace-only stream must not blank the card.
@@ -284,25 +364,39 @@ class LookupPopupWindow(QWidget):
             self.status_label.hide()
 
         if len(lines) >= 1:
-            title_text = lines[0]
-            if len(title_text) > 100:
-                title_text = title_text[:100].rsplit(" ", 1)[0] + "..."
+            raw = lines[0]
+            original = self._selected_text
+            head, sep, pos = raw.rpartition(" (")
+            term = head if sep and pos.endswith(")") else raw
+            title_text = raw if len(raw) <= 100 else (raw[:100].rsplit(" ", 1)[0] or raw[:100]) + "..."
+            if original and len(lines) == 1:
+                title_text = original
+            elif original and term.casefold() != original.casefold():
+                suggestion = (
+                    title_text[9:] if title_text.casefold().startswith("possibly ") else title_text
+                )
+                title_text = f"{original} — possibly {suggestion}"
             self.title_label.setText(title_text)
             self.title_label.show()
-        if len(lines) >= 2:
+        if len(lines) >= 2 and not lines[1].casefold().startswith(
+            ("definition:", "context:", "synonyms:")
+        ):
             def_text = lines[1]
             if len(def_text) > 300:
                 def_text = def_text[:300].rsplit(" ", 1)[0] + "..."
             self.def_label.setText(def_text)
             self.def_label.show()
-        if len(lines) >= 3:
+        else:
+            self.def_label.clear()
+            self.def_label.hide()
+        if len(lines) >= 3 and lines[2].casefold().startswith("context:"):
             ctx_text = lines[2]
             if len(ctx_text) > 200:
                 ctx_text = ctx_text[:200].rsplit(" ", 1)[0] + "..."
             self.ctx_label.setText(ctx_text)
             self.ctx_label.show()
-        if len(lines) >= 4:
-            syn_text = "\n".join(lines[3:5])
+        if len(lines) >= 4 and lines[3].casefold().startswith("synonyms:"):
+            syn_text = lines[3]
             if len(syn_text) > 200:
                 syn_text = syn_text[:200].rsplit(" ", 1)[0] + "..."
             self.syn_label.setText(syn_text)
@@ -312,10 +406,14 @@ class LookupPopupWindow(QWidget):
         clamp_to_screen(self)
 
     def _on_finished(self) -> None:
-        if self._stale_signal():
+        if self._ignore_answer():
             return
         if self._buffer.strip():
+            if self.def_label.isHidden() or not any(c.isalnum() for c in self.def_label.text()):
+                self._on_error("Select a word or short phrase for a clearer answer.")
+                return
             self.status_label.hide()
+            self._show_definition()
         else:
             log.warning("lookup finished with empty model response")
             if self._selected_chars_len > MAX_LOOKUP_CHARS:
@@ -337,10 +435,7 @@ class LookupPopupWindow(QWidget):
     def _on_error(self, msg: str) -> None:
         if self._stale_signal():
             return
-        self.title_label.hide()
-        self.def_label.hide()
-        self.ctx_label.hide()
-        self.syn_label.hide()
+        self._clear_answer()
         self.status_label.setText(f"❌ {msg}")
         self.status_label.show()
         self._resize_to_content()

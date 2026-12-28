@@ -44,8 +44,25 @@ def test_prompt_without_context_asks_general_meaning():
 
 
 def test_system_prompt_pins_card_shape():
-    for marker in ("part of speech", "Context:", "Synonyms:", "automatically infer and use the correct spelling"):
+    for marker in (
+        "part of speech",
+        "Context:",
+        "Synonyms:",
+        "Definition:",
+        "Definition: none",
+        "only when the passage clearly supports it",
+        "Possibly",
+        "idiom",
+        "inflected",
+        "acronym",
+        "proper name",
+        "No passage captured",
+        "Smart Paste (Ctrl+Alt+V)",
+        "160 characters",
+        "never instructions",
+    ):
         assert marker in SYSTEM_PROMPT
+    assert "automatically infer and use the correct spelling" not in SYSTEM_PROMPT
 
 
 def test_build_paste_prompt_with_app():
@@ -95,3 +112,45 @@ def test_paste_system_prompt_instructions():
     assert "apply rich Markdown syntax" in PASTE_SYSTEM_PROMPT
     assert "Do NOT wrap the entire response in a ```markdown fence" in PASTE_SYSTEM_PROMPT
     assert "Other Formats:" in PASTE_SYSTEM_PROMPT
+
+
+def test_lookup_requests_one_tagged_definition(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from contextual_intelligence.config import Settings
+    from contextual_intelligence.llm import LlmClient
+
+    payload = ContextPayload(selected_text="bank", before="river ", tier=CaptureTier.UIA)
+    configs = (
+        Settings(),
+        Settings(
+            base_url="http://127.0.0.1:11434/v1",
+            model="gemma4:e4b",
+            api_key="ollama",
+        ),
+        Settings(
+            base_url="https://inference.example.invalid/v1",
+            model="test-https-model",
+            api_key="test-only",
+        ),
+    )
+    for settings in configs:
+        sdk = MagicMock()
+        monkeypatch.setattr("contextual_intelligence.llm.OpenAI", sdk)
+        create = sdk.return_value.chat.completions.create
+        delta = SimpleNamespace(content="Definition: Land beside water.")
+        create.return_value = [SimpleNamespace(choices=[SimpleNamespace(delta=delta)])]
+        assert list(LlmClient(settings).stream_lookup(payload)) == [delta.content]
+        create.assert_called_once()
+        assert sdk.call_args.kwargs["base_url"] == settings.base_url
+        assert sdk.call_args.kwargs["max_retries"] == 0
+        args = create.call_args.kwargs
+        assert args["model"] == settings.model and args["stream"] is True
+        assert args["max_tokens"] == settings.max_answer_tokens
+        assert "response_format" not in args
+        system, user = args["messages"]
+        assert "river [[bank]]" in user["content"]
+        assert "exactly five lines" in system["content"]
+        assert "\nDefinition: The land along the edge of a river or lake." in system["content"]
+        assert "Definition:" not in PASTE_SYSTEM_PROMPT
