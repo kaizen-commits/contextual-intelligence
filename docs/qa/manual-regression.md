@@ -20,6 +20,15 @@ Record results in the task tracker as pass/fail notes with the branch, commit, a
 - [ ] Select an oversized paragraph and trigger Lookup; app explains the Lookup size/capability boundary and points to Smart Paste for paragraph work.
 - [ ] Select a likely misspelled word with surrounding context; app either gives a useful inferred answer with visible uncertainty or clearly explains the limitation.
 
+### Dictionary definition checks
+
+- [ ] In Notepad compare river bank and savings bank with `Ctrl+Alt+D`. Confirm distinct contextual and general meanings, a separate `Definition (AI)` row, and no definition text leaked into synonyms.
+- [ ] Try `ran`, `break the ice`, `API`, ambiguous `ACL`, a proper name, `recieve`, and a context-free term. Keep the selected spelling visible and mark any inference; no invented passage or entry.
+- [ ] Check a missing or invalid field with a controlled local response: shows `General definition unavailable.` while keeping usable context and making no field retry. Empty, oversized, and failed requests must not display an old definition.
+- [ ] Verify browser, Electron/Obsidian, desktop focus handoff, both hotkeys, and clipboard preservation with fallback off and separately consented on. Recheck restoration failure.
+- [ ] Check mixed-DPI monitor edges, short and overflowing cards, scrolling to the last row within the 350 px cap, close, cancel, and reopen. No clipping, jump, stale text, or focus theft.
+- [ ] Verify live on the active configured endpoint (local Ollama, LM Studio, or configured HTTPS OpenAI-compatible server); record actual model, warm/cold behavior, and failures separately without recording keys or private text.
+
 ## Smart Paste smoke tests
 
 - [ ] Copy plain text, trigger `Ctrl+Alt+V`, leave **Plain** selected, type an instruction, send, preview result, click Copy, and manually paste the result.

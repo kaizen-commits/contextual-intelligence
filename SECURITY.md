@@ -12,6 +12,8 @@ If you configure the endpoint to use another machine or a cloud service, selecte
 
 The app should not persist clipboard history or selected text to disk. Diagnostic logs should describe capture tier, timing, and failure categories rather than storing user content.
 
+Contextual Lookup's optional `Definition (AI)` line is requested from the same configured endpoint with no external dictionary service call or extra round trip. All Lookup popup labels render captured and generated text as plain text (`Qt.TextFormat.PlainText`), without HTML interpretation or clickable links.
+
 ## Clipboard fallback disclosures
 
 The clipboard-based capture fallback for Contextual Lookup is disabled by

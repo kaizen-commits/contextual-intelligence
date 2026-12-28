@@ -436,3 +436,175 @@ def test_lookup_worker_llm_error_is_sanitized(qapp, caplog):
     assert errors == ["The local model returned an error. Check LM Studio and try again."]
     assert secret not in errors[0]
     assert secret not in caplog.text
+
+
+_CORE = (
+    "bank (noun)\nThe ground where the boat landed.\n"
+    "Context: [Boating] They pulled the canoe ashore.\nSynonyms: shore, edge"
+)
+
+
+def test_lookup_tail_is_not_a_synonym(qapp):
+    p = LookupPopupWindow()
+    p._on_token(_CORE + "\r\nDefi")
+    assert p.syn_label.text() == "Synonyms: shore, edge"
+    p._on_token("nition: Land beside a river.")
+    assert p.syn_label.text() == "Synonyms: shore, edge"
+    p._on_started()
+    p._on_token(_CORE.rsplit("\n", 1)[0] + "\nDefinition: Land beside a river.")
+    assert p.syn_label.isHidden()
+
+
+def test_lookup_definition_finishes_once(qapp):
+    p = LookupPopupWindow()
+    client = SequencedLlmClient([[_CORE, "\nDefi", "nition: Land beside a river."]])
+    w = LookupWorker(MockOrchestrator(), client)
+    p._worker = w  # match sender identity without starting a thread
+    w.token_received.connect(p._on_token)
+    w.finished_lookup.connect(p._on_finished)
+    w.run()
+    assert client.calls == 1
+    assert p.def_label.text() == "The ground where the boat landed."
+    assert p.syn_label.text() == "Synonyms: shore, edge"
+    assert getattr(p, "definition_label", None) is not None
+    assert p.definition_label.text() == "Definition (AI): Land beside a river."
+    assert not p.definition_label.isHidden()
+    assert p.definition_label.wordWrap()
+    assert p.status_label.isHidden()
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "",
+        "\nDefinition:",
+        "\nDefinition: none",
+        "\nDefinition: None.",
+        "\nDefinition: ???",
+        "\nDefinition: A partial",
+        "\nWrong: Bogus.",
+        "\nDefinition: A river edge.\nDefinition: A bank.",
+        "\nDefinition: The ground where the boat landed.",
+        "\nDefinition: " + "a" * 160 + ".",
+        "\nDefinition: [unknown].",
+    ],
+)
+def test_lookup_unavailable_definition(qapp, tail):
+    p = LookupPopupWindow()
+    p._on_token(_CORE + tail)
+    assert p.definition_label.isHidden()
+    p._on_finished()
+    assert p.definition_label.text() == "General definition unavailable."
+    assert not p.def_label.isHidden() and not p.ctx_label.isHidden()
+    assert p.syn_label.text() == "Synonyms: shore, edge"
+    assert p.status_label.isHidden()
+
+
+def test_lookup_reuse_and_incomplete_answer(qapp):
+    p = LookupPopupWindow()
+    p._on_token(_CORE + "\nDefinition: Land beside water.")
+    p._on_finished()
+    p._on_started()
+    assert p.definition_label.isHidden() and not p.definition_label.text()
+    p._on_token("bank (noun)\nDefi")
+    p._on_token("nition: Only a tail.")
+    p._on_finished()
+    assert "Select a word or short phrase" in p.status_label.text()
+    assert p.title_label.isHidden() and p.definition_label.isHidden()
+    p._on_started()
+    p._on_token(_CORE)
+    p._on_finished()
+    p._on_error("Check the model server.")
+    assert p.definition_label.isHidden() and not p._buffer
+    assert "Check the model server." in p.status_label.text()
+
+
+@pytest.mark.parametrize(
+    ("selected", "heading", "expected"),
+    [
+        ("recieve", "receive (verb)", "recieve — possibly receive (verb)"),
+        ("recieve", "Possibly receive (verb)", "recieve — possibly receive (verb)"),
+        ("recieve", "possibly receive (verb)", "recieve — possibly receive (verb)"),
+        ("API", "api (acronym)", "api (acronym)"),
+        ("ran", "ran (verb)", "ran (verb)"),
+        ("break the ice", "break the ice (idiom)", "break the ice (idiom)"),
+    ],
+)
+def test_lookup_keeps_selected_spelling(qapp, selected, heading, expected):
+    p = LookupPopupWindow()
+    payload = ContextPayload(selected_text=selected, tier=CaptureTier.UIA)
+    p._on_capture_succeeded(payload)
+    p._on_token(heading[:3])
+    assert p.title_label.text() == selected
+    p._on_token(heading[3:] + "\nA short explanation.")
+    assert p.title_label.text() == expected
+    assert payload.selected_text == selected
+
+
+def test_lookup_labels_are_plain_text(qapp):
+    from PySide6.QtCore import Qt
+
+    p = LookupPopupWindow()
+    p._on_token(_CORE + "\nDefinition: <b>Land</b> beside water.")
+    p._on_finished()
+    assert "<b>Land</b>" in p.definition_label.text()
+    for label in (
+        p.status_label,
+        p.title_label,
+        p.def_label,
+        p.ctx_label,
+        p.syn_label,
+        p.definition_label,
+    ):
+        assert label.textFormat() == Qt.TextFormat.PlainText
+
+
+def test_lookup_scrolls_long_answers(qapp):
+    from PySide6.QtWidgets import QScrollArea
+
+    p = LookupPopupWindow()
+    p.show()
+    p._on_started()
+    p._on_token(
+        "bank (noun)\n"
+        + "ground " * 42
+        + "\nContext: "
+        + "river " * 30
+        + "\nSynonyms: "
+        + "shore, " * 26
+        + "\nDefinition: "
+        + "water " * 24
+        + "edge."
+    )
+    p._on_finished()
+    qapp.processEvents()
+    area = p.findChild(QScrollArea)
+    assert area is not None and not area.isAncestorOf(p.close_btn)
+    assert 380 <= p.width() <= 480 and p.height() <= 350
+    bar = area.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum())
+    qapp.processEvents()
+    row = p.definition_label
+    bottom = row.mapTo(area.viewport(), row.rect().bottomLeft()).y()
+    assert 0 <= bottom < area.viewport().height()
+    assert row.height() >= row.heightForWidth(row.width())
+    assert p.close_btn.isVisible()
+    p._on_started()
+    assert bar.value() == 0 and area.isHidden()
+
+
+def test_cancelled_lookup_cannot_publish_definition(qapp):
+    p = LookupPopupWindow()
+    w = LookupWorker(MockOrchestrator(), MockLlmClient())
+    p._worker = w
+    w.token_received.connect(p._on_token)
+    w.finished_lookup.connect(p._on_finished)
+    w.token_received.emit(_CORE)
+    w.cancel()
+    p._clear_answer()
+    p.status_label.setText("Finishing previous request…")
+    w.token_received.emit(_CORE + "\nDefinition: Land beside water.")
+    w.finished_lookup.emit()
+    assert p.definition_label.isHidden() and not p._buffer
+    assert p.status_label.text() == "Finishing previous request…"

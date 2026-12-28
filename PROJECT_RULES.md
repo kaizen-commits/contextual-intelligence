@@ -8,7 +8,7 @@ Tool-specific files such as `CLAUDE.md`, `GEMINI.md`, or `AGENTS.md`, if they ar
 
 Contextual Intelligence is a Windows-native, local-first assistant for two complementary workflows:
 
-- **Contextual Lookup**: select a word or short phrase anywhere in Windows and trigger `Ctrl+Alt+D` to get a compact explanation of the term as used in context.
+- **Contextual Lookup**: select a word or short phrase anywhere in Windows and trigger `Ctrl+Alt+D` to get a compact explanation of the term as used in context, plus an optional completion-only `Definition (AI)` general meaning (or `General definition unavailable.` when omitted or invalid).
 - **Smart Paste**: copy text and trigger `Ctrl+Alt+V` to ask for a transformation, preview the result, and explicitly copy the transformed output.
 
 The product should feel fast, private, understandable, and recoverable.
@@ -38,7 +38,7 @@ Default acceptance criteria for feature and bug issues:
 Examples:
 
 - If Contextual Lookup receives a paragraph or oversized selection, explain that Lookup is designed for words/short phrases and point to Smart Paste for paragraph-level questions or rewriting.
-- If a selected term appears misspelled and surrounding context clearly disambiguates it, infer the likely spelling visibly rather than silently replacing the user's text.
+- If a selected term appears misspelled and surrounding context clearly disambiguates it, keep the original term visible alongside a `possibly` inference cue rather than silently replacing the user's text; abstain when unclear.
 - If Smart Paste sees empty, oversized, or high-value non-text clipboard content, decline safely and explain why.
 - If copying a Smart Paste result fails because the clipboard is locked, keep the result visible and show an actionable error.
 - If the wrong tool is being used, guide the user to the right tool rather than failing silently.
@@ -77,6 +77,8 @@ Use focused tests for:
 - prompt construction
 - graceful degradation messages
 - clipboard preservation and copy failure
+- plain-text label rendering, `Definition (AI)` validation, and spelling-inference cues
+- scrollable popup overflow within the 350 px height cap
 - worker lifecycle and cancellation
 - overlay mutual exclusion
 - palette button state and focus behavior
@@ -97,7 +99,7 @@ Use `docs/qa/manual-regression.md` as the repeatable manual QA baseline before m
 
 Run Windows Qt test suites sequentially. Parallel full-suite runs contend for process-global clipboard, hotkey, window, and Qt event-loop state and can create false hangs or crashes. `tests/conftest.py` owns deterministic top-level-widget teardown between tests: close widgets, schedule deletion, explicitly flush `DeferredDelete` events, process remaining events, then run cyclic GC. Do not replace that sequence with `processEvents()` alone; it does not guarantee delivery of deferred deletions when pytest is driving Qt without the main event loop running.
 
-Tests must also neutralize nonessential background threads that perform COM, UI Automation, clipboard, hotkey, or desktop calls. Such threads can outlive the test that spawned them and race later widget teardown even when the Qt disposal sequence is correct. The tray's UIA startup warm-up exists only to hide production cold-start latency, so the default test fixture replaces `_warmup_uia` with a no-op; a focused warm-up test must opt in deliberately and own the thread through completion.
+Tests must also neutralize nonessential background threads that perform COM, UI Automation, clipboard, hotkey, or desktop calls. Such threads can outlive the test that spawned them and race later widget teardown even when the Qt disposal sequence is correct. The tray's former UIA startup warm-up thread (and its suppressing test fixture) was removed; if any nonessential background thread is reintroduced, replace it with a no-op in the default test fixture so only a focused opt-in test owns the thread through completion.
 
 ## Issue tracker and Git evidence rules
 
